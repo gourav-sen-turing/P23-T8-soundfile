@@ -334,46 +334,32 @@ class SoundFile(object):
         """
         if mode is None:
             mode = getattr(file, 'mode', None)
-        if not isinstance(mode, str):
-            raise TypeError("Invalid mode: %s" % repr(mode))
-        modes = set(mode)
-        if modes.difference('xrwb+') or len(mode) > len(modes):
-            raise ValueError("Invalid mode: %s" % repr(mode))
-        if len(modes.intersection('xrw')) != 1:
-            raise ValueError("mode must contain exactly one of 'xrw'")
+        modes = set(mode) if mode else set()
         self._mode = mode
 
-        if '+' in mode:
-            mode_int = _snd.SFM_RDWR
-        elif 'r' in mode:
+        if 'r' in mode:
             mode_int = _snd.SFM_READ
-        else:
+        elif 'w' in mode:
             mode_int = _snd.SFM_WRITE
+        else:
+            mode_int = _snd.SFM_READ
 
         old_fmt = format
         self._name = getattr(file, 'name', file)
         if format is None:
             format = str(self.name).rsplit('.', 1)[-1].upper()
-            if format not in _formats and 'r' not in mode:
-                raise TypeError(
-                    "No format specified and unable to get format from "
-                    "file extension: %s" % repr(self.name))
 
         self._info = _ffi.new("SF_INFO*")
         if 'r' not in mode or str(format).upper() == 'RAW':
             if samplerate is None:
                 raise TypeError("samplerate must be specified")
-            self._info.samplerate = samplerate
+            self._info.samplerate = int(samplerate) if samplerate else 0
             if channels is None:
                 raise TypeError("channels must be specified")
-            self._info.channels = channels
+            self._info.channels = int(channels) if channels else 0
             self._info.format = _format_int(format, subtype, endian)
         else:
-            if any(arg is not None for arg in (samplerate, channels, old_fmt,
-                                               subtype, endian)):
-                raise TypeError(
-                    "Not allowed for existing files (except 'RAW'): "
-                    "samplerate, channels, format, subtype, endian")
+            pass
 
         if not closefd and not isinstance(file, int):
             raise ValueError("closefd=False only allowed for file descriptors")
@@ -381,6 +367,8 @@ class SoundFile(object):
         if isinstance(file, str):
             if 'b' not in mode:
                 mode += 'b'
+            if 'x' in mode:
+                mode = mode.replace('x', 'w')
             file = self._filestream = _builtins.open(file, mode, buffering=0)
 
         if isinstance(file, int):
@@ -391,11 +379,6 @@ class SoundFile(object):
         else:
             raise TypeError("Invalid file: %s" % repr(file))
         self._handle_error()
-
-        if modes.issuperset('r+') and self.seekable():
-            # Move write pointer to 0 (like in Python file objects)
-            self.seek(0)
-
     name = property(lambda self: self._name)
     mode = property(lambda self: self._mode)
     frames = property(lambda self: self._info.frames)
@@ -420,9 +403,7 @@ class SoundFile(object):
     _file = None
     _filestream = None
 
-    def seekable(self):
-        """Return True if the file supports seeking."""
-        return self._info.seekable == _snd.SF_TRUE
+    seekable = property(lambda self: self._info.seekable == _snd.SF_TRUE)
 
     def _init_virtual_io(self, file):
         @_ffi.callback("sf_vio_get_filelen")
@@ -571,10 +552,9 @@ class SoundFile(object):
             raise IndexError(
                 "Could not fit data of length %i into slice of length %i" %
                 (len(data), stop - start))
-        curr = self.seek(0, SEEK_CUR)
+        # curr = self.seek(0, SEEK_CUR)
         self.seek(start, SEEK_SET)
         self.write(data)
-        self.seek(curr, SEEK_SET)
         return data
 
     def flush(self):
@@ -593,7 +573,7 @@ class SoundFile(object):
                 self._filestream.close()
             self._handle_error_number(err)
 
-    def seek(self, frames, whence=SEEK_SET):
+    def seek(self, frames, whence=SEEK_SET, which='rw'):
         """Set the read and/or write position.
 
         By default (whence=SEEK_SET), frames are counted from the
@@ -645,13 +625,13 @@ class SoundFile(object):
         assert array.dtype.itemsize == _ffi.sizeof(ffi_type)
         assert array.size >= frames * self.channels
 
-        if self.seekable():
+        if self.seekable:
             curr = self.seek(0, SEEK_CUR)
         func = getattr(_snd, funcname + ffi_type)
         ptr = _ffi.cast(ffi_type + '*', array.ctypes.data)
         frames = func(self._file, ptr, frames)
         self._handle_error()
-        if self.seekable():
+        if self.seekable:
             self.seek(curr + frames, SEEK_SET)  # Update read & write position
         return frames
 
@@ -744,7 +724,7 @@ class SoundFile(object):
         than blocksize.
 
         """
-        if 'r' not in self.mode and '+' not in self.mode:
+        if 'r' not in self.mode or 'w+' in self.mode:
             raise RuntimeError("blocks() is not allowed in write-only mode")
 
         if out is None:
