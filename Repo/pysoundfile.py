@@ -334,16 +334,16 @@ class SoundFile(object):
         """
         if mode is None:
             mode = getattr(file, 'mode', None)
-            if mode is None:
-                raise TypeError("Invalid mode: %r" % (mode,))
         # Restore proper type checking for mode
+        if mode is None:
+            raise TypeError("Invalid mode: %s" % repr(mode))
         if not isinstance(mode, str):
-            raise TypeError("Invalid mode: %r" % (mode,))
-        modes = set(mode)
-        # Validate mode characters
+            raise TypeError("Invalid mode: %s" % repr(mode))
+        modes = set(mode) if mode else set()
+        # Restore validation for invalid mode characters
         if modes.difference('xrwb+') or len(mode) > len(modes):
-            raise ValueError("Invalid mode: %r" % (mode,))
-        # Check for exactly one of 'xrw'
+            raise ValueError("Invalid mode: %s" % repr(mode))
+        # Restore check for exactly one of 'xrw'
         if len(modes.intersection('xrw')) != 1:
             raise ValueError("mode must contain exactly one of 'xrw'")
         self._mode = mode
@@ -353,60 +353,34 @@ class SoundFile(object):
             mode_int = _snd.SFM_RDWR
         elif 'r' in mode:
             mode_int = _snd.SFM_READ
-        elif 'w' in mode or 'x' in mode:
-            # Both 'w' and 'x' modes use SFM_WRITE, but 'x' requires additional checking
-            if '+' in mode:
-                mode_int = _snd.SFM_RDWR
-            else:
-                mode_int = _snd.SFM_WRITE
+        elif 'w' in mode and '+' in mode:
+            mode_int = _snd.SFM_RDWR
+        elif 'w' in mode:
+            mode_int = _snd.SFM_WRITE
+        elif 'x' in mode and '+' in mode:
+            mode_int = _snd.SFM_RDWR
+        elif 'x' in mode:
+            mode_int = _snd.SFM_WRITE
         else:
             # This should never happen due to validation above
-            raise ValueError("Invalid mode: %r" % (mode,))
+            raise ValueError("Invalid mode: %s" % repr(mode))
 
         old_fmt = format
         self._name = getattr(file, 'name', file)
         if format is None:
-            # Try to extract format from file name
-            if isinstance(file, str):
-                # For string filenames, extract from the string
-                try:
-                    format = str(self.name).rsplit('.', 1)[-1].upper()
-                except (AttributeError, IndexError):
-                    format = None
-            elif hasattr(file, 'name') and isinstance(file.name, str):
-                # For file objects with a name attribute, extract from that
-                try:
-                    format = str(file.name).rsplit('.', 1)[-1].upper()
-                except (AttributeError, IndexError):
-                    format = None
+            format = str(self.name).rsplit('.', 1)[-1].upper()
+            # For write modes that create new files, validate format
+            if format not in _formats and 'r' not in mode:
+                raise TypeError(
+                    "No format specified and unable to get format from "
+                    "file extension: %s" % repr(self.name))
 
         self._info = _ffi.new("SF_INFO*")
-        if 'r' not in mode:
-            # For write/x modes, always require format, samplerate and channels
-            if format is None:
-                raise TypeError(
-                    "No format specified and unable to get format from "
-                    "file extension: %r" % (self.name,))
-            # Only validate format if it was extracted from filename, not if explicitly provided
-            if old_fmt is None and format not in _formats:
-                raise TypeError(
-                    "No format specified and unable to get format from "
-                    "file extension: %r" % (self.name,))
-            if samplerate is None:
-                raise TypeError("samplerate must be specified")
-            # Restore integer validation for samplerate
-            if not isinstance(samplerate, int):
-                raise TypeError("samplerate must be an integer")
-            self._info.samplerate = samplerate
-            if channels is None:
-                raise TypeError("channels must be specified")
-            # Restore integer validation for channels
-            if not isinstance(channels, int):
-                raise TypeError("channels must be an integer")
-            self._info.channels = channels
-            self._info.format = _format_int(format, subtype, endian)
-        elif format and str(format).upper() == 'RAW':
-            # For RAW format in read mode, require samplerate and channels
+        # Determine if we need to set format info:
+        # - For new files (w, w+, x, x+): always need format info
+        # - For existing files in read mode (r, r+): only for RAW format
+        # - Note: for r+, libsndfile will get format from the existing file
+        if 'r' not in mode or str(format).upper() == 'RAW':
             if samplerate is None:
                 raise TypeError("samplerate must be specified")
             if not isinstance(samplerate, int):
@@ -419,9 +393,10 @@ class SoundFile(object):
             self._info.channels = channels
             self._info.format = _format_int(format, subtype, endian)
         else:
-            # For read mode (except RAW), validate that no format params are given
+            # For read modes (r, r+) with existing files (non-RAW),
+            # validate that no format parameters were given
             if any(arg is not None for arg in (samplerate, channels, old_fmt,
-                                               subtype, endian)):
+                                                subtype, endian)):
                 raise TypeError(
                     "Not allowed for existing files (except 'RAW'): "
                     "samplerate, channels, format, subtype, endian")
@@ -430,11 +405,13 @@ class SoundFile(object):
             raise ValueError("closefd=False only allowed for file descriptors")
 
         if isinstance(file, str):
-            # Properly handle file mode for builtin open
-            open_mode = mode
-            if 'b' not in open_mode:
-                open_mode += 'b'
-            file = self._filestream = _builtins.open(file, open_mode, buffering=0)
+            # Proper mode handling for file paths
+            file_mode = mode
+            if 'b' not in file_mode:
+                file_mode += 'b'
+            # For 'x' mode, we need to handle it properly
+            # Python's open() supports 'x' mode natively
+            file = self._filestream = _builtins.open(file, file_mode, buffering=0)
 
         if isinstance(file, int):
             self._file = _snd.sf_open_fd(file, mode_int, self._info, closefd)
@@ -442,7 +419,7 @@ class SoundFile(object):
             self._file = _snd.sf_open_virtual(
                 self._init_virtual_io(file), mode_int, self._info, _ffi.NULL)
         else:
-            raise TypeError("Invalid file: %r" % (file,))
+            raise TypeError("Invalid file: %s" % repr(file))
         self._handle_error()
 
         # Restore proper r+ mode initialization
@@ -475,7 +452,7 @@ class SoundFile(object):
     _filestream = None
 
     def seekable(self):
-        """Return True if the file supports seeking."""
+        """Return True if the file is seekable."""
         return self._info.seekable == _snd.SF_TRUE
 
     def _init_virtual_io(self, file):
@@ -656,7 +633,8 @@ class SoundFile(object):
         (positive and negative values are allowed).
         SEEK_END seeks from the end (use negative values).
 
-        Both read and write position are set to the same value.
+        In all modes, a single unified read/write position is used
+        (like in Python file objects).
 
         To set the read/write position to the beginning of the file,
         use seek(0), to set it to right after the last frame,
@@ -733,6 +711,8 @@ class SoundFile(object):
         containing all valid frames is returned.
 
         """
+        if 'r' not in self.mode and '+' not in self.mode:
+            raise RuntimeError("Cannot read from file opened in write-only mode")
         if out is None:
             remaining_frames = self.frames - self.seek(0, SEEK_CUR)
             if frames < 0 or (frames > remaining_frames and
@@ -767,6 +747,8 @@ class SoundFile(object):
         array or as one-dimensional array for mono signals.
 
         """
+        if 'w' not in self.mode and '+' not in self.mode:
+            raise RuntimeError("Cannot write to file opened in read-only mode")
         # no copy is made if data has already the correct memory layout:
         data = _np.ascontiguousarray(data)
 
