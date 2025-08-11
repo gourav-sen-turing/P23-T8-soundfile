@@ -1,0 +1,8 @@
+pysoundfile
+cffi>=0.6
+numpy
+
+# Development dependencies
+pytest
+numpy
+scipy
