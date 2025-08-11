@@ -145,3 +145,51 @@ sound file. In particular, you can set a title, a copyright notice, a
 software description, the artist name, a comment, a date, the album
 name, a license, a tracknumber and a genre. Note however, that not all
 of these fields are supported for every file format.
+
+
+# Turn 1: Model B response
+
+## Summary of Required Changes:
+
+### 1. **Mode Handling**:
+- Add proper validation for mode parameter (must be a string)
+- Support standard Python file modes: 'r', 'w', 'r+', 'w+', 'x', 'x+'
+- The 'rw' mode should be replaced with 'r+'
+- Handle 'b' in mode string properly
+- Validate that mode contains exactly one of 'xrw'
+- Implement proper error messages for invalid modes
+
+### 2. **File Mode Mapping**:
+- 'r' → `SFM_READ` (read-only)
+- 'w' → `SFM_WRITE` (write-only, truncate)
+- 'r+' → `SFM_RDWR` (read/write, no truncate)
+- 'w+' → `SFM_RDWR` (read/write, truncate)
+- 'x', 'x+' → Check file exists, raise FileExistsError if it does
+
+### 3. **Seek Behavior**:
+- Remove the 'which' parameter from seek() method
+- Make seek() use a unified position for both read and write
+- For 'r+' mode, seek(0) should be called after opening to position at start
+
+### 4. **File Validation**:
+- Add proper type checking for file parameter
+- Validate that file is either: string path, int (file descriptor), or file-like object with required methods
+- Provide informative error messages
+
+### 5. **Method/Property Changes**:
+- Change `seekable` from property back to method `seekable()`
+- Fix `__setitem__` to preserve current position after writing
+
+### 6. **Argument Validation**:
+- For 'r' and 'r+' modes: don't allow samplerate, channels, format, subtype, endian arguments
+- For 'w', 'w+', 'x', 'x+' modes: require samplerate, channels, and format
+- Add proper integer validation for samplerate and channels
+
+### 7. **Blocks Method**:
+- Fix condition to check for write-only modes correctly
+- For 'w+' mode with no data, should return empty list
+
+### 8. **Mode Property**:
+- Ensure the mode property returns the correct mode string ('r+' instead of 'rw')
+
+The tests are expecting these behaviors to work correctly with file names, file descriptors, and file objects.
